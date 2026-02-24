@@ -1,0 +1,20 @@
+{
+  "theme": "default",
+  "flowchart": {
+    "curve": "linear",
+    "htmlLabels": true
+  },
+  "sequence": {
+    "diagramMarginX": 50,
+    "diagramMarginY": 10,
+    "actorMargin": 80,
+    "width": 150,
+    "height": 65,
+    "boxMargin": 10,
+    "useMaxWidth": true
+  },
+  "er": {
+    "diagramPadding": 20,
+    "useMaxWidth": true
+  }
+}
