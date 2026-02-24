@@ -1,0 +1,14 @@
+{
+  "name": "smartcourse-docs",
+  "version": "1.0.0",
+  "description": "SmartCourse LMS — documentation tooling",
+  "private": true,
+  "scripts": {
+    "render-docs": "bash scripts/render-diagrams.sh",
+    "render-arch": "mmdc -i docs/system-architecture.md -o docs/rendered/system-architecture.svg -c docs/mermaid.config.json",
+    "render-db": "mmdc -i docs/database-schemas.md -o docs/rendered/database-schemas.svg -c docs/mermaid.config.json"
+  },
+  "devDependencies": {
+    "@mermaid-js/mermaid-cli": "^11.4.2"
+  }
+}

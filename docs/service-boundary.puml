@@ -1,0 +1,176 @@
+@startuml SmartCourse Service Boundary Diagram
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam defaultFontName Arial
+skinparam defaultFontSize 12
+
+skinparam rectangle {
+  BorderColor #333333
+  BackgroundColor #F8F9FA
+  RoundCorner 10
+}
+skinparam component {
+  BorderColor #0066CC
+  BackgroundColor #E8F4FD
+}
+skinparam database {
+  BorderColor #006633
+  BackgroundColor #E8F5E9
+}
+skinparam queue {
+  BorderColor #CC6600
+  BackgroundColor #FFF3E0
+}
+skinparam node {
+  BorderColor #666699
+  BackgroundColor #F3F0FF
+}
+
+title SmartCourse — Service Boundary & Communication Diagram\nWeek 1 Deliverable
+
+' ─────────────────────────────────────────────────────────
+' INFRASTRUCTURE LAYER
+' ─────────────────────────────────────────────────────────
+rectangle "Infrastructure" as INFRA {
+  database "postgres-users\n:5432" as DB_USERS
+  database "postgres-courses\n:5433" as DB_COURSES
+  database "postgres-enrollment\n:5434" as DB_ENROLL
+  database "postgres-analytics\n:5435" as DB_ANALYTICS
+  queue "Kafka Broker\n:9092" as KAFKA
+  component "Redis\n:6379" as REDIS
+  node "Temporal Server\n:7233" as TEMPORAL
+}
+
+' ─────────────────────────────────────────────────────────
+' APPLICATION SERVICES
+' ─────────────────────────────────────────────────────────
+rectangle "user-service :8000" as USER_SVC {
+  component "Auth Router\nPOST /auth/register\nPOST /auth/login" as USER_AUTH
+  component "Users Router\nGET  /users/me\nPATCH /users/me\nGET  /users/{id}\nPATCH /users/{id}/role" as USER_USERS
+  component "Kafka Producer\nuser.registered" as USER_KAFKA
+}
+
+rectangle "course-service :8001" as COURSE_SVC {
+  component "Public API\n/courses/**\n/modules/**\n/lessons/**" as COURSE_API
+  component "Internal API\n/internal/courses/**" as COURSE_INT
+  component "Redis Cache\ncourse:{id} TTL 3600s" as COURSE_CACHE
+  component "Kafka Producer\ncourse.published" as COURSE_KAFKA
+}
+
+rectangle "enrollment-service :8002" as ENROLL_SVC {
+  component "Public API\n/enrollments/**" as ENROLL_API
+  component "Internal API\n/internal/enrollments/**" as ENROLL_INT
+  component "Kafka Producer\nenrollment.created\nprogress.updated" as ENROLL_KAFKA
+}
+
+rectangle "analytics-service :8003" as ANALYTICS_SVC {
+  component "Analytics API\n/analytics/**\n(admin only)" as ANALYTICS_API
+  component "Kafka Consumer\nenrollment.created\nprogress.updated\ncourse.published\nai.interaction\nuser.registered" as ANALYTICS_KAFKA
+}
+
+' ─────────────────────────────────────────────────────────
+' ORCHESTRATORS
+' ─────────────────────────────────────────────────────────
+rectangle "course-orchestrator\n(Temporal Worker)" as COURSE_ORCH {
+  component "CoursePublishingWorkflow\nSaga Pattern" as C_WORKFLOW
+}
+
+rectangle "enrollment-orchestrator\n(Temporal Worker)" as ENROLL_ORCH {
+  component "EnrollmentProcessingWorkflow\nSaga Pattern" as E_WORKFLOW
+}
+
+' ─────────────────────────────────────────────────────────
+' CLIENT
+' ─────────────────────────────────────────────────────────
+actor "API Client\n(Student/Instructor/Admin)" as CLIENT
+
+' ─────────────────────────────────────────────────────────
+' DB CONNECTIONS (each service owns its own DB)
+' ─────────────────────────────────────────────────────────
+USER_SVC --> DB_USERS : owns
+COURSE_SVC --> DB_COURSES : owns
+ENROLL_SVC --> DB_ENROLL : owns
+ANALYTICS_SVC --> DB_ANALYTICS : owns
+
+' ─────────────────────────────────────────────────────────
+' CACHE CONNECTION
+' ─────────────────────────────────────────────────────────
+COURSE_CACHE --> REDIS : write-through\n+ cache-aside
+
+' ─────────────────────────────────────────────────────────
+' KAFKA FLOWS
+' ─────────────────────────────────────────────────────────
+USER_KAFKA --> KAFKA : user.registered
+COURSE_KAFKA --> KAFKA : course.published
+ENROLL_KAFKA --> KAFKA : enrollment.created\nprogress.updated
+KAFKA --> ANALYTICS_KAFKA : consume all topics
+
+' ─────────────────────────────────────────────────────────
+' TEMPORAL WORKFLOW CONNECTIONS
+' ─────────────────────────────────────────────────────────
+COURSE_SVC --> TEMPORAL : start CoursePublishingWorkflow
+ENROLL_SVC --> TEMPORAL : start EnrollmentProcessingWorkflow
+C_WORKFLOW --> TEMPORAL : registered worker
+E_WORKFLOW --> TEMPORAL : registered worker
+
+' ─────────────────────────────────────────────────────────
+' ORCHESTRATOR → SERVICE (HTTP internal only)
+' ─────────────────────────────────────────────────────────
+C_WORKFLOW --> COURSE_INT : HTTP /internal/courses/**\n(validate, status, cache, events)
+E_WORKFLOW --> ENROLL_INT : HTTP /internal/enrollments/**\n(validate, progress, events)
+
+' ─────────────────────────────────────────────────────────
+' CROSS-SERVICE HTTP CALLS
+' ─────────────────────────────────────────────────────────
+ENROLL_API --> COURSE_INT : HTTP GET /internal/courses/{id}/enrollment-info\n(validate before enroll)
+
+' ─────────────────────────────────────────────────────────
+' CLIENT → SERVICES
+' ─────────────────────────────────────────────────────────
+CLIENT --> USER_AUTH : register / login\n(public)
+CLIENT --> USER_USERS : profile management\n(JWT required)
+CLIENT --> COURSE_API : browse / create / publish\n(JWT required)
+CLIENT --> ENROLL_API : enroll / progress / complete\n(JWT required)
+CLIENT --> ANALYTICS_API : dashboards\n(admin JWT)
+
+' ─────────────────────────────────────────────────────────
+' NOTES
+' ─────────────────────────────────────────────────────────
+note right of USER_SVC
+  JWT tokens signed here.
+  Other services validate
+  locally using shared secret.
+  No runtime auth calls to
+  user-service.
+end note
+
+note right of COURSE_SVC
+  Internal endpoints are
+  Docker-network only.
+  No auth required on /internal/*.
+  Redis cache managed exclusively
+  by course-service.
+end note
+
+note right of ANALYTICS_SVC
+  Pure consumer — never writes
+  to other services.
+  Idempotency via in-memory
+  processed_events set.
+end note
+
+note bottom of COURSE_ORCH
+  Stateless worker.
+  No database.
+  No HTTP server.
+  HTTP-only to course-service.
+end note
+
+note bottom of ENROLL_ORCH
+  Stateless worker.
+  No database.
+  No HTTP server.
+  HTTP-only to enrollment-service.
+end note
+
+@enduml
